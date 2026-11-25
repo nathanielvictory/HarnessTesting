@@ -17,13 +17,15 @@ interface Props {
   selectFilter: (status: WorkItemStatus) => void;
   openItem: (id: number) => void;
   toggleForm: () => void;
-  createItem: (title: string) => void;
+  createItem: (title: string, message: string) => void;
 }
 
 export function WorkItemList({ items, filter, selectedId, busy, showForm, selectFilter, openItem, toggleForm, createItem }: Props) {
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    createItem(String(new FormData(event.currentTarget).get('title') ?? ''));
+    const fields = new FormData(event.currentTarget);
+    const message = String(fields.get('message') ?? '').trim();
+    if (message) createItem(String(fields.get('title') ?? ''), message);
   }
 
   return <section>
@@ -46,6 +48,7 @@ export function WorkItemList({ items, filter, selectedId, busy, showForm, select
     <button className="quiet" disabled={busy} onClick={toggleForm}>New work item</button>
     {showForm && <form className="stack" onSubmit={submit}>
       <label>Title <span className="muted">(optional)</span><input name="title" /></label>
+      <label>Goal <textarea name="message" rows={3} required placeholder="What do you want to accomplish?" /></label>
       <button className="primary" disabled={busy}>Create</button>
     </form>}
   </section>;

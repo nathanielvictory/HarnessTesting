@@ -3,196 +3,215 @@ import { Conversation } from './Conversation';
 import { GraphHistory } from './GraphHistory';
 import { ImplementationChanges } from './ImplementationChanges';
 import { nodeLabel } from './labels';
+import { MessageMarkdown } from './MessageMarkdown';
 import type { RepositoryLinks } from './MessageMarkdown';
-import { DiscussionStep } from './steps/DiscussionStep';
-import { ImplementationStep } from './steps/ImplementationStep';
-import { ReviewStep } from './steps/ReviewStep';
 import { StepPane } from './steps/StepPane';
 import type { PerformCommand } from './steps/types';
-import type { ScopedWork, WorkItemDetail, WorkNode } from './types';
+import { useNodeDraft } from './steps/useNodeDraft';
+import type { ApprovalInput, Transition, WorkItemActivity, WorkItemDetail, WorkNode } from './types';
 import './work-item.css';
 
 interface Props {
   detail: WorkItemDetail;
+  activity: WorkItemActivity | null;
   busy: boolean;
   perform: PerformCommand;
 }
 
-export function WorkItemScreen({ detail, busy, perform }: Props) {
-  const [historyId, setHistoryId] = useState<number | null>(null);
-  const [historyOpen, setHistoryOpen] = useState(false);
-  const [readySelection, setReadySelection] = useState<number | null>(null);
-  const done = detail.work_item.status === 'complete';
-  const readyIds = detail.ready_node_ids;
-  const currentId = done ? detail.transitions.at(-1)?.to_node_id ?? detail.entry_node_id
-    : readySelection !== null && readyIds.includes(readySelection) ? readySelection : readyIds.length === 1 ? readyIds[0] : undefined;
-  const current = detail.nodes.find(node => node.id === currentId);
-  const historical = detail.nodes.find(node => node.id === historyId);
-  const showingHistory = historical && historical.id !== current?.id;
-  const reviewedImplementation = historical?.node_type === 'human_review' ? detail.nodes.find(node =>
-    node.id === historical.data?.target_id && node.node_type === 'implementation',
-  ) : undefined;
-  const selectedNode = historical ?? current;
+export function WorkItemScreen({ detail, activity, busy, perform }: Props) {
+  const [selection, setSelection] = useState<number | null>(null);
+  const [graphOpen, setGraphOpen] = useState(false);
+  const closed = detail.work_item.status === 'complete';
+  const defaultId = activity && activity.status !== 'done' ? activity.node_id
+    : detail.ready_node_ids[0] ?? detail.nodes.at(-1)?.id;
+  const node = detail.nodes.find(candidate => candidate.id === (selection ?? defaultId))
+    ?? detail.nodes.find(candidate => candidate.id === defaultId);
   const links = { itemId: detail.work_item.id, repositoryPath: detail.project.repository_path };
+  const currentActivity = detail.nodes.find(candidate => candidate.id === activity?.node_id);
 
   return <div className="work-grid">
-    <button className="history-toggle" aria-expanded={historyOpen} aria-controls="work-item-history"
-      onClick={() => setHistoryOpen(open => !open)}>
-      {historyOpen ? 'Hide graph history' : 'Graph history'}
-    </button>
+    <button className="history-toggle" aria-expanded={graphOpen} aria-controls="work-item-history"
+      onClick={() => setGraphOpen(open => !open)}>{graphOpen ? 'Hide graph' : 'Show graph'}</button>
     <div className="step-slot">
-      {!done && detail.ready_node_ids.length > 1 && <label className="ready-step">Ready step <select disabled={busy}
-        value={currentId ?? ''} onChange={event => { setReadySelection(Number(event.target.value)); setHistoryId(null); }}>
-        <option value="" disabled>Choose a ready step</option>
-        {detail.ready_node_ids.map(id => <option key={id} value={id}>{stepLabel(detail, id)}</option>)}
-      </select></label>}
-      {showingHistory && <StepPane key={historical.id} title={nodeLabel(historical)}
-        onReturn={() => setHistoryId(null)}>
-        <Conversation node={historical} links={links} />
-        {historical.node_type === 'implementation' && historical.commit_sha &&
-          <ImplementationChanges key={historical.commit_sha} itemId={links.itemId} nodeId={historical.id} />}
-        {reviewedImplementation && (historical.data?.last_decision?.reviewed_commit_sha || reviewedImplementation.commit_sha) &&
-          <ImplementationChanges itemId={links.itemId} nodeId={historical.id} />}
-      </StepPane>}
-      <div className="step-slot" hidden={showingHistory}>
-        {current ? <CurrentStep key={current.id} node={current} detail={detail} busy={busy} links={links} perform={perform} /> :
-          <p className="empty">{readyIds.length ? 'Choose the step you want to work on.'
-            : 'No steps are ready. Review the blockers and graph history.'}</p>}
-      </div>
-      {!done && selectedNode?.pending_transition && <TransitionApproval node={selectedNode} busy={busy} perform={perform} />}
-    </div>
-    <GraphHistory detail={detail} selectedId={selectedNode?.id} expanded={historyOpen} selectNode={id => {
-      if (readyIds.includes(id)) {
-        setReadySelection(id);
-        setHistoryId(null);
-      } else {
-        setHistoryId(id);
-      }
-      setHistoryOpen(false);
-    }}>
-      {!done && Object.keys(detail.blocked).length > 0 && <section className="frontier-sidebar" aria-label="Blocked steps">
-        <h3>Blocked steps</h3>
-        <ul>{Object.entries(detail.blocked).map(([id, blockers]) => <li key={id}>
-          <button onClick={() => { setHistoryId(Number(id)); setHistoryOpen(false); }}>{stepLabel(detail, Number(id))}</button>
-          {blockers.map(({ node_id, reason }) => <div key={`${node_id}:${reason}`} className="muted">{reason}: {stepLabel(detail, node_id)}</div>)}
-        </li>)}</ul>
-      </section>}
-      {!done && selectedNode && <div className="frontier-sidebar">
-        {!showingHistory && current && <ScopeForm key={current.id} node={current} busy={busy} perform={perform} />}
-        <ReopenForm key={selectedNode.id} node={selectedNode} busy={busy} perform={perform} />
+      {activity && <div className="turn-status" data-status={activity.status}
+        role={activity.status === 'failed' ? 'alert' : 'status'}>
+        <strong>{nodeLabel(currentActivity)}</strong>
+        <span>{activity.status === 'failed' ? activity.error || 'Turn failed'
+          : activity.status === 'done' ? 'Turn complete' : activity.label}</span>
+        {activity.status === 'running' && activity.tools.at(-1) &&
+          <code title="Latest tool">{activity.tools.at(-1)}</code>}
       </div>}
-      {done && <p className="frontier-sidebar muted">{detail.result_commit ? <>Result <code>{detail.result_commit.slice(0, 8)}</code></> : 'Closed without an integrated result.'}</p>}
-    </GraphHistory>
+      {node ? <NodePanel key={node.id} node={node} detail={detail} closed={closed} busy={busy}
+        links={links} perform={perform} selectNode={setSelection} /> : <p className="empty">This work item has no nodes.</p>}
+    </div>
+    <GraphHistory detail={detail} selectedId={node?.id} expanded={graphOpen} selectNode={id => {
+      setSelection(id);
+      setGraphOpen(false);
+    }} />
   </div>;
 }
 
-function stepLabel(detail: WorkItemDetail, id: number) {
-  const node = detail.nodes.find(candidate => candidate.id === id);
-  return `#${id} ${nodeLabel(node)}${node?.scope_brief ? ` · ${node.scope_brief}` : ''}`;
-}
-
-function TransitionApproval({ node, busy, perform }: Pick<Props, 'busy' | 'perform'> & { node: WorkNode }) {
-  const request = node.pending_transition;
-  if (!request) return null;
-  const destinations = request.edges.map(edge => {
-    const destination = edge.scope_brief || nodeLabel(edge);
-    return `${edge.outcome.replaceAll('_', ' ')} → ${destination}${edge.note ? ` · ${edge.note}` : ''}`;
+function NodePanel({ node, detail, closed, busy, links, perform, selectNode }: {
+  node: WorkNode;
+  detail: WorkItemDetail;
+  closed: boolean;
+  busy: boolean;
+  links: RepositoryLinks;
+  perform: PerformCommand;
+  selectNode: (id: number) => void;
+}) {
+  const [{ text: message }, saveDraft] = useNodeDraft(node.id);
+  const ready = detail.ready_node_ids.includes(node.id);
+  const nodes = new Map(detail.nodes.map(candidate => [candidate.id, candidate]));
+  const approvals = detail.transitions.flatMap(edge => {
+    if (edge.status !== 'pending' || (edge.from_node_id !== node.id && edge.to_node_id !== node.id)) return [];
+    const source = nodes.get(edge.from_node_id);
+    const target = nodes.get(edge.to_node_id);
+    if (!source || !target || (source.status !== 'done' && !detail.ready_node_ids.includes(source.id))) return [];
+    if (target.status !== (edge.outcome === 'rollback' ? 'done' : 'pending')) return [];
+    return [{ edge, source, target }];
   });
-  return <div className="step-footer transition-approval">
-    {destinations.length > 1 ? <details>
-      <summary>{destinations.length} requested transitions</summary>
-      <ul>{destinations.map((destination, index) => <li key={index}>{destination}</li>)}</ul>
-    </details> : <span>{request.accept ? 'Accept this piece' : destinations[0]}</span>}
-    <button className="primary" disabled={busy} onClick={() => perform({
-      type: 'approve', node_id: node.id, request_id: request.id,
-    })}>{request.accept ? 'Approve acceptance' : 'Approve transition'}</button>
-  </div>;
-}
+  const rollbackTargets = ready ? findPredecessors(detail, node.id) : [];
+  const review = node.node_type === 'human_review';
+  const implementation = node.node_type === 'implementation';
+  const changes = review || (implementation && node.data.checkpoint_sha != null);
+  const canMessage = !closed && ready && node.conversation_started;
+  const retry = !closed && ready && !node.conversation_started && !busy;
 
-function ScopeForm({ node, busy, perform }: Pick<Props, 'busy' | 'perform'> & { node: WorkNode }) {
-  const [pieces, setPieces] = useState([{ brief: '', dependencies: '' }]);
-  const [split, setSplit] = useState(false);
-  const [error, setError] = useState('');
-  return <details>
-    <summary>Add scoped work</summary>
-    <form className="stack" onSubmit={event => {
+  return <StepPane title={nodeLabel(node)} followLatest={canMessage} actions={canMessage &&
+    <form className="composer" onSubmit={event => {
       event.preventDefault();
-      const batch: ScopedWork[] = pieces.map(piece => ({
-        brief: piece.brief.trim(),
-        depends_on: piece.dependencies.trim() ? piece.dependencies.split(',').map(value => Number(value) - 1) : [],
-      }));
-      if (batch.some(piece => !piece.brief || piece.depends_on.some(index => !Number.isInteger(index) || index < 0 || index >= batch.length))) {
-        setError('Enter a scoped brief and valid prerequisite piece numbers.');
-        return;
+      if (!busy && message.trim()) {
+        perform({ type: 'messages', node_id: node.id, message }, () => saveDraft({ text: '' }));
       }
-      setError('');
-      perform(split ? { type: 'delegate', node_id: node.id, pieces: batch }
-        : { type: 'discover', node_id: node.id, pieces: batch });
     }}>
-      {pieces.map((piece, index) => <fieldset key={index} disabled={busy}>
-        <legend>Piece {index + 1}</legend>
-        <label>Scoped brief <textarea required value={piece.brief} onChange={event => {
-          setPieces(rows => rows.map((row, i) => i === index ? { ...row, brief: event.target.value } : row));
-        }} /></label>
-        <label>Prerequisite piece numbers (comma-separated) <input value={piece.dependencies} onChange={event => {
-          setPieces(rows => rows.map((row, i) => i === index ? { ...row, dependencies: event.target.value } : row));
-        }} /></label>
-      </fieldset>)}
-      <button type="button" disabled={busy} onClick={() => setPieces(rows => [...rows, { brief: '', dependencies: '' }])}>Add another piece</button>
-      {pieces.length > 1 && <button type="button" disabled={busy} onClick={() => setPieces(rows => rows.slice(0, -1))}>Remove last piece</button>}
-      {node.node_type === 'technical_planning' && node.data?.draft && <label>
-        <input type="checkbox" checked={split} disabled={busy} onChange={event => setSplit(event.target.checked)} />
-        Delegate this plan’s implementation to these pieces
-      </label>}
-      {error && <p role="alert">{error}</p>}
-      <button disabled={busy}>{split ? 'Request delegation' : 'Request prerequisites'}</button>
+      <textarea aria-label="Message" placeholder="Message the agent…" value={message}
+        onChange={event => saveDraft({ text: event.target.value })} rows={2} disabled={busy} required />
+      <button className="primary" disabled={busy || !message.trim()}>Send</button>
+    </form>
+  }>
+    {changes && <details className="step-disclosure">
+      <summary>Saved changes</summary>
+      <ImplementationChanges key={review ? node.commit_sha : node.data.checkpoint_sha}
+        itemId={links.itemId} nodeId={node.id} />
+    </details>}
+    <Conversation node={node} links={links} />
+    {retry && <div className="step-state unstarted-node">
+      <p>This node has no saved conversation.</p>
+      <button type="button" onClick={() => perform({ type: 'retry', node_id: node.id })}>Retry first turn</button>
+    </div>}
+    {!closed && approvals.length > 0 && <section className="approval-section" aria-label="Pending approvals">
+      <h4>Pending approval</h4>
+      {approvals.map(({ edge, source, target }) => <EdgeApproval key={edge.id} edge={edge} source={source}
+        target={target} links={links} busy={busy} expanded={approvals.length === 1}
+        perform={perform} onApproved={() => {
+          if (edge.outcome === 'rollback' || !approvals.some(other => other.edge.id !== edge.id && other.source.id === source.id)) {
+            selectNode(edge.to_node_id);
+          }
+        }} />)}
+    </section>}
+    {!closed && rollbackTargets.length > 0 && <RollbackForm node={node} targets={rollbackTargets}
+      busy={busy} perform={perform} />}
+  </StepPane>;
+}
+
+function findPredecessors(detail: WorkItemDetail, id: number) {
+  const pending = [id];
+  const visited = new Set(pending);
+  while (pending.length) {
+    const target = pending.pop();
+    for (const edge of detail.transitions) {
+      if (edge.to_node_id !== target || edge.status !== 'approved' || edge.outcome === 'rollback'
+          || visited.has(edge.from_node_id)) continue;
+      visited.add(edge.from_node_id);
+      pending.push(edge.from_node_id);
+    }
+  }
+  return detail.nodes.filter(node => node.id !== id && node.status === 'done' && visited.has(node.id))
+    .sort((a, b) => b.id - a.id);
+}
+
+const inputLabels: Record<keyof ApprovalInput, string> = {
+  goal: 'Goal', brief: 'Brief', plan: 'Technical plan', feedback: 'Implementation feedback',
+};
+
+function EdgeApproval({ edge, source, target, links, busy, expanded, perform, onApproved }: {
+  edge: Transition;
+  source: WorkNode;
+  target: WorkNode;
+  links: RepositoryLinks;
+  busy: boolean;
+  expanded: boolean;
+  perform: PerformCommand;
+  onApproved: () => void;
+}) {
+  const [edits, setEdits] = useState<ApprovalInput | null>(null);
+  const rollback = edge.outcome === 'rollback';
+  const fields: (keyof ApprovalInput)[] = [];
+  if (!rollback) {
+    if (target.node_type === 'goal_alignment') fields.push('goal');
+    if (target.node_type === 'technical_planning') fields.push('brief');
+    if (target.node_type === 'implementation') fields.push('brief', 'plan', 'feedback');
+  }
+
+  return <details className="approval-card" open={expanded || undefined}>
+    <summary>{rollback ? 'Rollback to ' : 'To '}{nodeLabel(target)} <small>#{target.id}</small></summary>
+    <form onSubmit={event => {
+      event.preventDefault();
+      const data = Object.fromEntries(fields.filter(field => edits?.[field] !== undefined
+        && edits[field] !== (target.data[field] ?? '')).map(field => [field, edits?.[field]]));
+      perform({ type: 'approve', edge_id: edge.id, data: Object.keys(data).length ? data : undefined }, onApproved);
+    }}>
+      <p className="muted">From {nodeLabel(source)} #{source.id}</p>
+      {edge.data?.note && <p>{edge.data.note}</p>}
+      {fields.map(field => edits !== null
+        ? <label key={field}>{inputLabels[field]}{field === 'feedback' && <span className="muted"> (optional)</span>}
+          <textarea rows={field === 'plan' ? 8 : 4} disabled={busy} value={edits[field] ?? target.data[field] ?? ''}
+            onChange={event => setEdits({ ...edits, [field]: event.target.value })} />
+        </label>
+        : target.data[field] && <div className="approval-input" key={field}>
+          <h5>{inputLabels[field]}</h5>
+          <MessageMarkdown text={target.data[field]} links={links} nodeId={target.id} />
+        </div>)}
+      {!rollback && fields.length === 0 && target.data.summary &&
+        <MessageMarkdown text={target.data.summary} links={links} nodeId={target.id} />}
+      <div className="approval-actions">
+        {fields.length > 0 && <button type="button" disabled={busy} onClick={() => setEdits(edits === null ? {} : null)}>
+          {edits === null ? 'Edit inputs' : 'Discard edits'}
+        </button>}
+        <button className="primary" disabled={busy}>{rollback ? 'Approve rollback' : 'Approve edge'}</button>
+      </div>
     </form>
   </details>;
 }
 
-function ReopenForm({ node, busy, perform }: Pick<Props, 'busy' | 'perform'> & { node: WorkNode }) {
+function RollbackForm({ node, targets, busy, perform }: {
+  node: WorkNode;
+  targets: WorkNode[];
+  busy: boolean;
+  perform: PerformCommand;
+}) {
+  const [targetId, setTargetId] = useState('');
   const [note, setNote] = useState('');
-  if (node.status === 'superseded' || node.node_type === 'human_review') return null;
-  return <details>
-    <summary>Reopen this step</summary>
+  return <details className="step-disclosure rollback-form">
+    <summary>Add rollback edge</summary>
     <form className="stack" onSubmit={event => {
       event.preventDefault();
-      if (note.trim()) perform({ type: 'reopen', node_id: node.id, note });
+      if (targetId) perform({ type: 'rollback', node_id: node.id, target_id: Number(targetId), note }, () => {
+        setNote('');
+        setTargetId('');
+      });
     }}>
-      <label>What should change? <textarea required disabled={busy} value={note} onChange={event => setNote(event.target.value)} /></label>
-      <button disabled={busy || !note.trim()}>Request reopening</button>
+      <label>Return to
+        <select required disabled={busy} value={targetId} onChange={event => setTargetId(event.target.value)}>
+          <option value="">Choose an earlier node</option>
+          {targets.map(target => <option key={target.id} value={target.id}>{nodeLabel(target)} #{target.id}</option>)}
+        </select>
+      </label>
+      <label>Note <span className="muted">(optional)</span>
+        <textarea rows={2} disabled={busy} value={note} onChange={event => setNote(event.target.value)} />
+      </label>
+      <div><button disabled={busy || !targetId}>Add pending rollback</button></div>
     </form>
   </details>;
-}
-
-function CurrentStep({ node, detail, busy, perform, links }: Props & { links: RepositoryLinks; node: WorkNode }) {
-  const done = detail.work_item.status === 'complete';
-  const step = { node, done, busy, perform, links };
-
-  const review = detail.reviews[node.id];
-  const targetId = review?.target_id ?? node.data?.target_id;
-  if (node.node_type === 'human_review' && targetId !== undefined) {
-    const target = detail.nodes.find(candidate => candidate.id === targetId);
-    if (!target) return <p role="alert">The step under review could not be found.</p>;
-    const earlier = (review?.earlier_ids ?? []).map(id => ({
-      id,
-      label: nodeLabel(detail.nodes.find(candidate => candidate.id === id)),
-    }));
-    return <ReviewStep {...step} target={target} earlier={earlier} />;
-  }
-  switch (node.node_type) {
-    case 'goal_alignment':
-    case 'technical_planning':
-      return <DiscussionStep {...step} alignment={node.node_type === 'goal_alignment'} />;
-    case 'implementation': {
-      const plan = detail.nodes.find(candidate => candidate.id === node.data?.plan_id);
-      const incoming = detail.transitions.at(-1);
-      const feedback = incoming?.to_node_id === node.id && incoming.outcome === 'feedback' ? incoming.data?.note : undefined;
-      return <ImplementationStep {...step} plan={plan} feedback={node.data?.feedback ?? (typeof feedback === 'string' ? feedback : undefined)} />;
-    }
-    default:
-      return <StepPane title={nodeLabel(node)} followLatest>
-        <Conversation node={node} links={links} />
-      </StepPane>;
-  }
 }

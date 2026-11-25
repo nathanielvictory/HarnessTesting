@@ -5,11 +5,10 @@ interface Props {
   title: string;
   children: ReactNode;
   actions?: ReactNode;
-  onReturn?: () => void;
   followLatest?: boolean;
 }
 
-export function StepPane({ title, children, actions, onReturn, followLatest = false }: Props) {
+export function StepPane({ title, children, actions, followLatest = false }: Props) {
   const viewportRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const following = useRef(followLatest);
@@ -59,7 +58,6 @@ export function StepPane({ title, children, actions, onReturn, followLatest = fa
   return <section className="step-pane" aria-label={title}>
     <header className="step-header">
       <h3>{title}</h3>
-      {onReturn && <button onClick={onReturn}>Back to current step</button>}
       {followLatest && <button className="jump-latest" hidden={!showJump} onClick={jumpToLatest}>↓ Jump to latest</button>}
     </header>
     <div className="step-scroll" tabIndex={0} role="region" aria-label={followLatest ? 'Conversation transcript' : 'Step content'}

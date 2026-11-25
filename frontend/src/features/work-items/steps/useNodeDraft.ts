@@ -6,7 +6,6 @@ const maxStoredCharacters = 256 * 1024;
 
 interface Draft {
   text: string;
-  reviewDecision?: string;
 }
 
 function readDraft(key: string): Draft {
@@ -14,7 +13,7 @@ function readDraft(key: string): Draft {
     const value = localStorage.getItem(key) ?? 'null';
     const saved = JSON.parse(value.slice(value.indexOf('\n') + 1));
     if (typeof saved?.text === 'string') {
-      return { text: saved.text, reviewDecision: typeof saved.reviewDecision === 'string' ? saved.reviewDecision : undefined };
+      return { text: saved.text };
     }
   } catch {
     // Draft storage can be unavailable or contain invalid data.

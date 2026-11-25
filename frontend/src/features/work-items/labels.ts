@@ -4,7 +4,7 @@ const nodeTypeLabels: Readonly<Record<string, string>> = {
   goal_alignment: 'Goal alignment',
   technical_planning: 'Technical planning',
   implementation: 'Implementation',
-  human_review: 'Human review',
+  human_review: 'Review',
   automated_review: 'Automated review',
   run_python: 'Run Python',
 };

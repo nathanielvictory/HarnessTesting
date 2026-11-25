@@ -4,7 +4,7 @@ import type { WorkNode } from './types';
 
 export function Conversation({ node, links }: { node: WorkNode; links: RepositoryLinks }) {
   if (!node.messages.length) {
-    const text = node.data?.draft || node.data?.approved || node.data?.summary;
+    const text = node.data.summary;
     return text ? <MessageMarkdown text={text} links={links} nodeId={node.id} /> : null;
   }
   return <ol className="messages" aria-label="Conversation">

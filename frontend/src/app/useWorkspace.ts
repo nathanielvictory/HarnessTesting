@@ -2,8 +2,8 @@ import { useEffect, useState } from 'react';
 import { errorMessage } from '../api/request';
 import { listProjects, registerProject } from '../features/projects/api';
 import type { NewProject, Project } from '../features/projects/api';
-import { createWorkItem, getWorkItem, listWorkItems, performWorkItemCommand } from '../features/work-items/api';
-import type { WorkItem, WorkItemCommand, WorkItemDetail, WorkItemStatus } from '../features/work-items/types';
+import { createWorkItem, getWorkItem, getWorkItemActivity, listWorkItems, performWorkItemCommand } from '../features/work-items/api';
+import type { WorkItem, WorkItemActivity, WorkItemCommand, WorkItemDetail, WorkItemStatus } from '../features/work-items/types';
 
 export function useWorkspace() {
   const [projects, setProjects] = useState<Project[]>([]);
@@ -12,6 +12,10 @@ export function useWorkspace() {
   const [items, setItems] = useState<WorkItem[]>([]);
   const [listRevision, setListRevision] = useState(0);
   const [detail, setDetail] = useState<WorkItemDetail | null>(null);
+  const [activity, setActivity] = useState<{ itemId: number; value: WorkItemActivity | null } | null>(null);
+  const [activityRevision, setActivityRevision] = useState(0);
+  const [checkingActivity, setCheckingActivity] = useState(false);
+  const itemId = detail?.work_item.id;
   const [busy, setBusy] = useState('Loading projects…');
   const [error, setError] = useState('');
   const [form, setForm] = useState<'project' | 'item' | null>(null);
@@ -44,6 +48,44 @@ export function useWorkspace() {
     return () => controller.abort();
   }, [projectId, filter, listRevision]);
 
+  useEffect(() => {
+    if (itemId === undefined) return;
+    const controller = new AbortController();
+    let timer: number | undefined;
+    setCheckingActivity(true);
+
+    async function poll(id: number) {
+      try {
+        const result = await getWorkItemActivity(id, controller.signal);
+        if (controller.signal.aborted) return;
+        if (result?.status === 'running') {
+          setActivity({ itemId: id, value: result });
+          setCheckingActivity(false);
+          timer = window.setTimeout(() => void poll(id), 650);
+          return;
+        }
+        if (result) {
+          const updated = await getWorkItem(id, controller.signal);
+          if (controller.signal.aborted) return;
+          setDetail(updated);
+        }
+        setActivity({ itemId: id, value: result });
+        setCheckingActivity(false);
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        setError(errorMessage(error));
+        setActivity(null);
+        setCheckingActivity(false);
+      }
+    }
+
+    void poll(itemId);
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [itemId, activityRevision]);
+
   async function run(label: string, action: () => Promise<void>) {
     setBusy(label);
     setError('');
@@ -61,6 +103,7 @@ export function useWorkspace() {
     setProjectId(id);
     setItems([]);
     setDetail(null);
+    setCheckingActivity(false);
     setFilter('in_progress');
     setForm(null);
   }
@@ -83,10 +126,10 @@ export function useWorkspace() {
     });
   }
 
-  function createItem(title: string) {
+  function createItem(title: string, message: string) {
     if (projectId === null) return;
     return run('Creating work item', async () => {
-      const item = await createWorkItem(projectId, title);
+      const item = await createWorkItem(projectId, title, message);
       selectFilter('in_progress');
       setListRevision(revision => revision + 1);
       setForm(null);
@@ -95,23 +138,23 @@ export function useWorkspace() {
   }
 
   function openItem(id: number) {
-    return run('Opening work item', async () => setDetail(await getWorkItem(id)));
+    return run('Opening work item', async () => {
+      setDetail(await getWorkItem(id));
+      setActivityRevision(revision => revision + 1);
+    });
   }
 
   function perform(command: WorkItemCommand, onSubmitted?: () => void) {
     if (!detail) return;
     const id = detail.work_item.id;
-    return run(commandLabel(command, detail), async () => {
-      let updated = await performWorkItemCommand(id, command);
+    return run(commandLabel(command), async () => {
+      const updated = await performWorkItemCommand(id, command);
       onSubmitted?.();
       setDetail(updated);
 
-      const next = command.type === 'approve' &&
-        automaticTurn(detail, updated, command.node_id);
-      if (next) {
-        setBusy(commandLabel(next, updated));
-        updated = await performWorkItemCommand(id, next);
-        setDetail(updated);
+      if (command.type === 'messages' || command.type === 'approve' || command.type === 'retry') {
+        setCheckingActivity(true);
+        setActivityRevision(revision => revision + 1);
       }
 
       if (updated.work_item.status === 'complete') {
@@ -123,43 +166,18 @@ export function useWorkspace() {
 
   return {
     projects, project: projects.find(project => project.id === projectId), projectId,
-    filter, items, detail, busy, error, form,
+    filter, items, detail, busy, error, form, checkingActivity,
+    activity: activity?.itemId === itemId ? activity?.value ?? null : null,
     selectProject, selectFilter, toggleForm, register, createItem, openItem, perform,
   };
 }
 
-function commandLabel(command: WorkItemCommand, detail: WorkItemDetail) {
+function commandLabel(command: WorkItemCommand) {
   switch (command.type) {
-    case 'start':
-    case 'messages':
-      switch (detail.nodes.find(node => node.id === command.node_id)?.node_type) {
-        case 'implementation': return 'Implementing the plan';
-        case 'technical_planning': return 'Preparing the technical plan';
-        default: return 'Preparing an alignment reply';
-      }
+    case 'messages': return 'Sending message';
     case 'approve': return 'Saving approval';
-    case 'review': return 'Requesting the review decision';
-    case 'delegate': return 'Requesting delegation';
     case 'close': return 'Closing the work item';
-    case 'discover': return 'Requesting scoped prerequisites';
-    case 'reopen': return 'Requesting reopening';
-  }
-}
-
-// Preserve the existing automatic follow-up once the requested edge is approved.
-function automaticTurn(before: WorkItemDetail, detail: WorkItemDetail, source: number): WorkItemCommand | undefined {
-  if (detail.work_item.status === 'complete' || before.ready_node_ids.length !== 1 || detail.ready_node_ids.length !== 1) return;
-  const current = detail.nodes.find(node => node.id === detail.ready_node_ids[0]);
-  const fromReview = before.nodes.find(node => node.id === source)?.node_type === 'human_review';
-  if (!current || !detail.transitions.slice(before.transitions.length).some(edge =>
-    edge.from_node_id === source && edge.to_node_id === current.id &&
-    (edge.outcome === 'approved' || edge.outcome === 'feedback' || (fromReview && edge.outcome === 'reopened')))) return;
-  if (current.node_type === 'implementation') {
-    return current.conversation_started
-      ? { type: 'messages', node_id: current.id, message: current.data?.feedback || 'Continue the interrupted implementation.' }
-      : { type: 'start', node_id: current.id };
-  }
-  if (current.node_type === 'technical_planning' && !current.conversation_started) {
-    return { type: 'start', node_id: current.id, message: current.data?.revision_note };
+    case 'rollback': return 'Adding rollback edge';
+    case 'retry': return 'Retrying first turn';
   }
 }

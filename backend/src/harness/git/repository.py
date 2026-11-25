@@ -1,3 +1,4 @@
+import re
 import subprocess
 from dataclasses import dataclass
 from functools import cached_property
@@ -194,7 +195,9 @@ class GitWorkspace:
 
     def prepare(self, node_id: int, branch_ref: str | None, commit_sha: str) -> tuple[Path, str]:
         self.checkout.parent.mkdir(parents=True, exist_ok=True)
-        branch_ref = branch_ref or f'refs/heads/harness/{self.item_id}-{node_id}'
+        if branch_ref is None:
+            title = re.sub(r'[^a-z0-9]+', '-', (self.title or '').lower()).strip('-')[:48].rstrip('-')
+            branch_ref = f'refs/heads/harness/{title or "work-item"}-{self.item_id}-{node_id}'
         path = self.repository.open_worktree(self.checkout, branch_ref, commit_sha,
                                             legacy_path=self.worktrees / str(node_id))
         return path, branch_ref

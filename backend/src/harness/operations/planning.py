@@ -24,7 +24,8 @@ class TechnicalPlanning(Node[TechnicalPlanningData]):
             "Identify the affected components, implementation steps, and verification. "
             "If the user asks for changes, reply with the complete revised plan. "
             "When the user wants to proceed, call create_implementation_node with the complete plan. "
-            "If the user wants to split the work, call create_alignment_nodes with the complete list of goals."
+            "When the user asks to split the work, call create_alignment_nodes with the goals in the requested order. "
+            "Keep prerequisite changes separate from the changes that depend on them."
         )
         data = self.state.data
         message = message or 'Draft the technical plan.'
